@@ -12,7 +12,11 @@ let incoming = null;            // 次程 idx → [[首程 idx, rule]]（轉入�
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const money = (v) => (v == null ? "—" : "$" + (Math.round(v * 10) / 10).toFixed(1));
+const money = (v) => {
+  if (v == null) return "—";
+  const n = r1(v);
+  return n < 0 ? "-$" + Math.abs(n).toFixed(1) : "$" + n.toFixed(1);
+};
 const r1 = (v) => Math.round(v * 10) / 10;
 
 // ---------------------------------------------------------------- 載入數據
@@ -23,7 +27,9 @@ async function loadData() {
       return r.json();
     }))
   );
-  R = routes.routes.map((x, i) => ({ i, route: x[0], co: x[1], st: x[2], o: x[3], d: x[4], stops: x[7], fares: x[8] }));
+  R = routes.routes.map((x, i) => ({
+    i, route: x[0], co: x[1], st: x[2], o: x[3], d: x[4], oe: x[5], de: x[6], stops: x[7], fares: x[8]
+  }));
   S = stops;
   BBI = bbi.bbi; STR = bbi.strings;
   META = { updated: bbi.updated, sources: bbi.sources, info: bbi.info || [], notes: bbi.notes || [] };
@@ -31,8 +37,14 @@ async function loadData() {
     if (!byNum.has(r.route)) byNum.set(r.route, []);
     byNum.get(r.route).push(r.i);
   }
-  // 香港巴士大典參考資料（可選，冇都照用）
-  fetch("data/wiki.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((w) => { WIKI = w; }).catch(() => {});
+  // 香港巴士大典參考資料（可選，冇都照用；載入完成後重繪查詢頁）
+  fetch("data/wiki.json", { cache: "no-cache" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((w) => {
+      WIKI = w;
+      if (w && $("#q-var") && $("#q-var").value !== "") renderQuery();
+    })
+    .catch(() => {});
 }
 let WIKI = null;
 
@@ -51,11 +63,11 @@ function wikiCell(s) {
 
 // ---------------------------------------------------------------- 路線顯示
 function isLWB(route) {
-  return /^(A3[1-8]|A4[1-7]|E3[1-7]|E4[12]|NA3\d|NA4\d|R33|R42|N30|N31|N36|N42A?|N64|S64)/.test(route);
+  return /^(?:(?:A3[0-8]|A4[1-7]|E3[1-7]|E4[1-3]|NA3\d|NA4\d|NA52|R33|R42|S64|S65|X33|X36|X40|X43|X47)[A-Z]?|N30|N31|N42[AP]?|N64|R8|S1|X1)$/.test(route);
 }
 function coLabel(r) {
   const cos = r.co.split("+");
-  if (cos.length > 1) return cos.map((c) => CO_NAME[c] || c).join("/");
+  if (cos.length > 1) return cos.map((c) => (c === "kmb" && isLWB(r.route) ? "龍運" : CO_NAME[c] || c)).join("/");
   if (cos[0] === "kmb" && isLWB(r.route)) return "龍運";
   return CO_NAME[cos[0]] || cos[0];
 }
@@ -69,7 +81,7 @@ function chip(r) {
   return `<span class="chip ${coClass(r)}" title="${esc(coLabel(r))}"><span class="chip-co">${esc(coLabel(r))}</span><span class="chip-no">${esc(r.route)}</span></span>`;
 }
 function variantLabel(r) {
-  return `${coLabel(r)} ${r.route} 往 ${r.d}${r.st !== 1 ? "（特別班）" : ""}`;
+  return `${coLabel(r)} ${r.route}　${r.o} → ${r.d}${r.st !== 1 ? "（特別班）" : ""}`;
 }
 function stopName(id) { return S[id] ? S[id][0] : "?"; }
 function fareAt(r, idx) {
@@ -99,14 +111,14 @@ function unpack(x) {
 function rulesFrom(a) { return (BBI[a] || []).map(unpack); }
 function rulesBetween(a, b) { return rulesFrom(a).filter((r) => r.b === b); }
 
-function ruleText(rule, prevPaid) {
+function ruleText(rule) {
   switch (rule.t) {
     case T.FREE: return "次程免費";
-    case T.MINUS: return `次程減 $${rule.amt}`;
-    case T.TOTAL: return `兩程合共 $${rule.amt}`;
-    case T.PAY: return `次程只付 $${rule.amt}`;
-    case T.REBATE: return `回贈 $${rule.amt}`;
-    case T.DIFF: return "補次程差額";
+    case T.MINUS: return `次程減 $${r1(rule.amt).toFixed(1)}`;
+    case T.TOTAL: return `兩程合共 $${r1(rule.amt).toFixed(1)}`;
+    case T.PAY: return `次程只付 $${r1(rule.amt).toFixed(1)}`;
+    case T.REBATE: return `次程免費並回贈 $${r1(rule.amt).toFixed(1)}`;
+    case T.DIFF: return "回贈首程車資（補差額）";
     case T.GMB: return "有轉乘優惠（金額未收錄）";
     default: return "優惠";
   }
@@ -116,36 +128,89 @@ function applyRule(rule, f2, prevPaid) {
   switch (rule.t) {
     case T.FREE: return 0;
     case T.MINUS: return Math.max(0, r1(f2 - rule.amt));
-    case T.TOTAL: return Math.min(f2, Math.max(0, r1(rule.amt - (prevPaid || 0))));
+    case T.TOTAL: return prevPaid == null ? null : Math.min(f2, Math.max(0, r1(rule.amt - prevPaid)));
     case T.PAY: return Math.min(f2, rule.amt);
-    case T.REBATE: return Math.max(0, r1(f2 - rule.amt));
-    case T.DIFF: return Math.max(0, r1(f2 - (prevPaid || 0)));
+    case T.REBATE: {
+      if (prevPaid == null) return null;
+      const v = r1(-Math.min(prevPaid, rule.amt));
+      return v === 0 ? 0 : v;
+    }
+    case T.DIFF: return prevPaid == null ? null : Math.max(0, r1(f2 - prevPaid));
     default: return f2;
   }
 }
 
-// 轉乘站名配對：去除九巴站號 (YT562)，按字詞重疊計分
+// 轉乘站名配對：去除九巴站號 (YT562)，統一隧道／轉車站別名及錯別字
 function cleanAt(at) {
   return (at || "").replace(/\([A-Z]{2}\d{2,4}\)/g, "").replace(/\s*\([A-Z]{0,2}\d*$/, "").replace(/\s+/g, " ").trim();
 }
-function isAnyStop(at) { return /任何/.test(at || ""); }
-function nameScore(at, name) {
-  const a = cleanAt(at);
-  if (!a || isAnyStop(a)) return 0;
-  if (name.includes(a) || a.includes(name)) return 1;
-  const toks = a.split(/[\s\-–—\/／、,，()（）]+/).filter((t) => t.length >= 2);
+function normStop(s) {
+  return cleanAt(s)
+    .replace(/（/g, "(").replace(/）/g, ")")
+    .replace(/邨/g, "村")
+    .replace(/砵甸乍/g, "砵典乍")
+    .replace(/寶琳/g, "寶林")
+    .replace(/青沙灣/g, "青山灣")
+    .replace(/筲箕灣東官立中學/g, "筲箕灣官立中學")
+    .replace(/機埸/g, "機場")
+    .replace(/西區海底隧道[^,，/\s()]*(?:轉[乘車]站|收費廣場)?/g, "西隧轉車站")
+    .replace(/西隧(?:巴士)?轉[乘車]站/g, "西隧轉車站")
+    .replace(/東區海底隧道[^,，/\s()]*(?:轉[乘車]站|收費廣場)?/g, "東隧轉車站")
+    .replace(/東隧(?:巴士)?轉[乘車]站/g, "東隧轉車站")
+    .replace(/海底隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "紅隧轉車站")
+    .replace(/紅隧(?:巴士)?轉[乘車]站/g, "紅隧轉車站")
+    .replace(/香港仔隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "香港仔隧道轉車站")
+    .replace(/大老山隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "大老山隧道轉車站")
+    .replace(/將軍澳隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "將軍澳隧道轉車站")
+    .replace(/屯門公路(?:巴士)?轉[乘車]站(?:\([^)]*\))?/g, "屯門公路轉車站")
+    .replace(/青嶼幹線(?:巴士)?(?:轉[乘車]站|繳費廣場|收費廣場)?/g, "青嶼幹線轉車站")
+    .replace(/大欖隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "大欖隧道轉車站")
+    .replace(/城門隧道(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "城門隧道轉車站")
+    .replace(/青沙公路(?:巴士)?(?:轉[乘車]站|收費廣場)?/g, "青沙公路轉車站")
+    .replace(/\s+/g, "");
+}
+function isAnyStop(at) {
+  const raw = cleanAt(at);
+  if (!raw) return false;
+  if (/任何|沿線各站|沿途各站|沿途車站|所有車站|各車站|介乎|至.*道/.test(raw)) return true;
+  return /^(?:中環|金鐘|灣仔|銅鑼灣|北角|鰂魚涌|太古|西灣河|筲箕灣|柴灣|香港仔|尖沙咀|佐敦|油麻地|旺角|太子|深水埗|長沙灣|美孚|九龍塘|黃大仙|觀塘|將軍澳|荃灣|葵涌|青衣|屯門|元朗|天水圍|上水|粉嶺|大埔|沙田|馬鞍山|東涌|英皇道|青山公路|軒尼詩道|彌敦道|長沙灣道|觀塘道|大埔道|干諾道中|德輔道中|告士打道|薄扶林道)$/.test(raw);
+}
+function singleNameScore(alt, nName) {
+  const nAlt = normStop(alt);
+  if (!nAlt || !nName || isAnyStop(alt)) return 0;
+  if (nName.includes(nAlt) || nAlt.includes(nName)) return 1;
+  // 處理城巴「站名, 路名」格式，先比對主站名避免被路名拉低分數
+  const commaParts = nAlt.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+  if (commaParts.length >= 2 && commaParts[0].length >= 2) {
+    const head = commaParts[0];
+    if (nName.includes(head)) return 0.95;
+    const headCore = head.replace(/(巴士)?(轉乘|轉車|總)?站?$/g, "");
+    if (headCore.length >= 2 && nName.includes(headCore)) return 0.95;
+  }
+  const toks = nAlt.split(/[\s\-–—\/／、,，()（）]+/).filter((t) => t.length >= 2);
   if (!toks.length) return 0;
   let hit = 0, tot = 0;
   for (const t of toks) {
     tot += t.length;
-    if (name.includes(t)) hit += t.length;
+    if (nName.includes(t)) hit += t.length;
     else {
-      // 部分字重疊（例如「西區海底隧道」對「西隧轉車站」）
-      const core = t.replace(/(巴士)?(轉乘|轉車)站?$/, "");
-      if (core.length >= 2 && name.includes(core)) hit += t.length * 0.8;
+      const core = t.replace(/(巴士)?(轉乘|轉車|總)?站?$/g, "");
+      if (core.length >= 2 && nName.includes(core)) hit += t.length * 0.8;
     }
   }
   return hit / tot;
+}
+function nameScore(at, name) {
+  const raw = cleanAt(at);
+  if (!raw || isAnyStop(raw)) return 0;
+  const nName = normStop(name);
+  if (!nName) return 0;
+  let best = singleNameScore(raw, nName);
+  const alts = raw.split(/[\/／]+/).map((s) => s.trim()).filter(Boolean);
+  for (const alt of alts) {
+    best = Math.max(best, singleNameScore(alt, nName));
+  }
+  return best;
 }
 function dist(s1, s2) {
   const a = S[s1], b = S[s2];
@@ -154,26 +219,72 @@ function dist(s1, s2) {
   return Math.sqrt(dx * dx + dy * dy);
 }
 
-// 揀轉乘站：首程（上車站之後）同次程之間最近、最似建議站名嘅一對站
-function pickTransfer(legA, legB, rules) {
+// 揀轉乘站：首程（上車站之後）同次程之間最近、最似建議站名嘅一對站（同站名雙站位優先揀較平嘅上車站）
+function pickTransfer(legA, legB, rules, allowReboard = false) {
   const A = R[legA.rid], B = R[legB.rid];
-  const from = legA.board + 1;
-  let best = null;
-  for (let i = from; i < A.stops.length; i++) {
-    for (let j = 0; j < B.stops.length - 1; j++) {
-      const d = A.stops[i] === B.stops[j] ? 0 : dist(A.stops[i], B.stops[j]);
-      if (d > 400) continue;
-      let ns = 0;
-      for (const r of rules) ns = Math.max(ns, nameScore(r.at, stopName(A.stops[i])), nameScore(r.at, stopName(B.stops[j])));
-      const score = ns * 1000 - d - (i - from) * 3;
-      if (!best || score > best.score) best = { i, j, score };
+  function search(fromIdx, maxDist) {
+    let best = null, bestNamed = null;
+    for (let i = fromIdx; i < A.stops.length; i++) {
+      for (let j = 0; j < B.stops.length - 1; j++) {
+        const d = A.stops[i] === B.stops[j] ? 0 : dist(A.stops[i], B.stops[j]);
+        if (d > maxDist) continue;
+        let ns = 0;
+        const aName = stopName(A.stops[i]);
+        const bName = stopName(B.stops[j]);
+        for (const r of rules) ns = Math.max(ns, nameScore(r.at, aName), nameScore(r.at, bName));
+        let bayBonus = 0;
+        const fj = fareAt(B, j);
+        if (j > 0 && bName === stopName(B.stops[j - 1]) && (fj ?? 999) < (fareAt(B, j - 1) ?? 999)) {
+          bayBonus += 120;
+        }
+        if (j + 1 < B.stops.length - 1 && stopName(B.stops[j + 1]) === bName && (fareAt(B, j + 1) ?? 999) < (fj ?? 999)) {
+          bayBonus -= 120;
+        }
+        const score = ns * 1000 + bayBonus - d - (i - fromIdx) * 3;
+        const cand = { i, j, score, ns, reboard: false };
+        if (!best || score > best.score) best = cand;
+        if (ns >= 0.5 && (!bestNamed || score > bestNamed.score)) bestNamed = cand;
+      }
     }
+    return { best, bestNamed };
   }
-  return best;
+  const from = legA.board + 1;
+  const r450 = search(from, 450);
+  if (r450.bestNamed) return r450.bestNamed;
+  const r800 = search(from, 800);
+  if (r800.bestNamed) return r800.bestNamed;
+  let fallback = r450.best || r800.best;
+  if (allowReboard && rules.length) {
+    const rAll = search(1, 800);
+    if (rAll.bestNamed) return { ...rAll.bestNamed, reboard: true };
+    if (!fallback && rAll.best) return { ...rAll.best, reboard: true };
+  }
+  return fallback;
 }
 
 // ---------------------------------------------------------------- 計算
 function legBaseFare(leg) { return fareAt(R[leg.rid], leg.board); }
+
+function hasNamedTransfer(prevR, r, at) {
+  const aMatch = [], bMatch = [];
+  for (let i = 1; i < prevR.stops.length; i++) {
+    if (nameScore(at, stopName(prevR.stops[i])) >= 0.5) aMatch.push(prevR.stops[i]);
+  }
+  for (let j = 0; j < r.stops.length - 1; j++) {
+    if (nameScore(at, stopName(r.stops[j])) >= 0.5) bMatch.push(r.stops[j]);
+  }
+  for (const sa of aMatch) {
+    for (let j = 0; j < r.stops.length - 1; j++) {
+      if (sa === r.stops[j] || dist(sa, r.stops[j]) <= 800) return true;
+    }
+  }
+  for (const sb of bMatch) {
+    for (let i = 1; i < prevR.stops.length; i++) {
+      if (prevR.stops[i] === sb || dist(prevR.stops[i], sb) <= 800) return true;
+    }
+  }
+  return false;
+}
 
 function evaluate(legs) {
   const out = [];
@@ -184,22 +295,40 @@ function evaluate(legs) {
     const row = { leg, r, base, paid: base, transfer: null };
     if (k > 0) {
       const prev = out[k - 1];
+      const prevR = R[legs[k - 1].rid];
       const rules = rulesBetween(legs[k - 1].rid, leg.rid);
       const tr = { rules, used: null, alts: [], warn: "", chain };
       if (rules.length) {
-        const aName = stopName(R[legs[k - 1].rid].stops[legs[k - 1].alight]);
-        const bName = stopName(r.stops[leg.board]);
-        const kmbOnly = !R[legs[k - 1].rid].co.includes("+") && !r.co.includes("+") &&
-          R[legs[k - 1].rid].co === "kmb" && r.co === "kmb";
+        const aStopId = prevR.stops[legs[k - 1].alight];
+        const bStopId = r.stops[leg.board];
+        const aName = stopName(aStopId);
+        const bName = stopName(bStopId);
+        const walk = aStopId === bStopId ? 0 : dist(aStopId, bStopId);
+        const kmbOnly = !prevR.co.includes("+") && !r.co.includes("+") &&
+          prevR.co === "kmb" && r.co === "kmb";
         const cands = rules.map((rule) => {
           const ns = Math.max(nameScore(rule.at, aName), nameScore(rule.at, bName));
-          const atOK = isAnyStop(rule.at) || ns >= 0.5 || (kmbOnly && rule.sch === KMB_SCHEME) || rule.t === T.GMB;
+          let atOK = isAnyStop(rule.at) || ns >= 0.5 || (kmbOnly && rule.sch === KMB_SCHEME) || rule.t === T.GMB;
+          let fuzzyAt = false;
+          if (!atOK && walk <= 400) {
+            const startsAtRuleStop = nameScore(rule.at, stopName(prevR.stops[0])) >= 0.5;
+            if (!startsAtRuleStop && !hasNamedTransfer(prevR, r, rule.at)) {
+              atOK = true;
+              fuzzyAt = true;
+            }
+          }
           const chainOK = (rule.maxc || 1) >= chain + 1;
           const paid = applyRule(rule, base, prev.paid);
-          return { rule, atOK, chainOK, paid };
+          return { rule, atOK, fuzzyAt, chainOK, paid };
         });
         const ok = cands.filter((c) => c.atOK && c.chainOK);
-        ok.sort((x, y) => (x.paid ?? 1e9) - (y.paid ?? 1e9));
+        ok.sort((x, y) => {
+          const xn = x.paid == null ? 1 : 0;
+          const yn = y.paid == null ? 1 : 0;
+          if (xn !== yn) return xn - yn;
+          if ((x.paid ?? 1e9) !== (y.paid ?? 1e9)) return (x.paid ?? 1e9) - (y.paid ?? 1e9);
+          return (x.rule.rm ? 1 : 0) - (y.rule.rm ? 1 : 0);
+        });
         if (ok.length) {
           tr.used = ok[0];
           row.paid = ok[0].paid;
@@ -233,12 +362,13 @@ function setLegRoute(k, rid) {
   if (k > 0) autoTransfer(k);
   if (k + 1 < state.legs.length) autoTransfer(k + 1);
 }
-function autoTransfer(k) {
+function autoTransfer(k, allowReboard = false) {
   const a = state.legs[k - 1], b = state.legs[k];
   if (!a || !b) return;
   const rules = rulesBetween(a.rid, b.rid);
-  const p = pickTransfer(a, b, rules);
+  const p = pickTransfer(a, b, rules, allowReboard);
   if (p) {
+    if (p.reboard) a.board = 0;
     a.alight = p.i;
     b.board = p.j;
     if (b.alight <= b.board) b.alight = R[b.rid].stops.length - 1;
@@ -252,10 +382,10 @@ function routeOptions(listId) {
 
 function renderCalc() {
   const res = evaluate(state.legs);
-  const total = res.reduce((s, x) => s + (x.paid ?? 0), 0);
-  const orig = res.reduce((s, x) => s + (x.base ?? 0), 0);
+  const total = Math.max(0, r1(res.reduce((s, x) => s + (x.paid ?? 0), 0)));
+  const orig = r1(res.reduce((s, x) => s + (x.base ?? 0), 0));
   const missing = res.some((x) => x.base == null);
-  const saved = orig - total;
+  const saved = r1(orig - total);
 
   $("#led-total").textContent = state.legs.length ? money(total) + (missing ? "*" : "") : "$0.0";
   $("#led-sub").innerHTML = state.legs.length
@@ -283,7 +413,7 @@ function legCard(row, k) {
     <header class="leg-head">
       <span class="leg-no">第 ${k + 1} 程</span>
       ${chip(r)}
-      <span class="leg-dest">往 ${esc(r.d)}</span>
+      <span class="leg-dest">${esc(r.o)} → ${esc(r.d)}</span>
       <span class="leg-fare">${discounted ? `<s>${money(row.base)}</s> ` : ""}<b>${money(row.paid)}</b></span>
       <button class="icon-btn" data-act="remove" data-k="${k}" aria-label="刪除第 ${k + 1} 程" title="刪除呢程">✕</button>
     </header>
@@ -298,6 +428,11 @@ function legCard(row, k) {
   </article>`;
 }
 
+function limitText(rule) {
+  if (rule.lim === 0 && rule.sch === "城門隧道轉車站轉乘計劃") return "不限（轉車站內直接轉乘）";
+  return rule.lim ? rule.lim + " 分鐘" : "—";
+}
+
 function transferStrip(tr, k) {
   const prevLeg = state.legs[k - 1];
   const hasRules = tr.rules.length > 0;
@@ -307,13 +442,21 @@ function transferStrip(tr, k) {
     pill = `<span class="pill pill-good">${esc(ruleText(u))}</span>`;
     body = `<dl class="tr-meta">
         <div><dt>轉乘站</dt><dd>${esc(cleanAt(u.at) || "—")}</dd></div>
-        <div><dt>時限</dt><dd>${u.lim ? u.lim + " 分鐘" : "—"}</dd></div>
+        <div><dt>時限</dt><dd>${esc(limitText(u))}</dd></div>
         <div><dt>計劃</dt><dd>${esc(u.sch)}</dd></div>
         ${u.rm ? `<div class="full"><dt>備註</dt><dd>${esc(u.rm)}</dd></div>` : ""}
       </dl>`;
+    if (tr.used.fuzzyAt) {
+      body += `<p class="tr-warn">站名可能已更新，已按步行距離配對轉乘站，請核對實際站位。</p>`;
+    }
+    if (u.rm && tr.alts.length && tr.alts.some((c) => c.paid !== tr.used.paid || c.rule.rm !== u.rm)) {
+      body += `<p class="tr-warn">請核對備註條件（例如登車站／聯營班次公司），並可展開下方「另外 ${tr.alts.length} 個適用組合」。</p>`;
+    }
     if (tr.alts.length) {
-      body += `<details class="alts"><summary>另外 ${tr.alts.length} 個適用組合</summary><ul>${tr.alts.map((c) =>
-        `<li>${esc(ruleText(c.rule))}・${esc(cleanAt(c.rule.at))}・${c.rule.lim} 分鐘</li>`).join("")}</ul></details>`;
+      body += `<details class="alts"><summary>另外 ${tr.alts.length} 個適用組合</summary><ul>${tr.alts.map((c) => {
+        const lt = c.rule.lim === 0 && c.rule.sch === "城門隧道轉車站轉乘計劃" ? "不限" : (c.rule.lim ? c.rule.lim + " 分鐘" : "—");
+        return `<li>${esc(ruleText(c.rule))}・${esc(cleanAt(c.rule.at))}・${esc(lt)}${c.rule.rm ? "・" + esc(c.rule.rm) : ""}</li>`;
+      }).join("")}</ul></details>`;
     }
   } else if (hasRules) {
     pill = `<span class="pill pill-warn">未符合條件</span>`;
@@ -360,13 +503,24 @@ function bindCalc() {
     const inp = $("#add-route");
     if (addLegFromInput(inp.value)) inp.value = "";
   });
-  $("#clear-btn").addEventListener("click", () => { state.legs = []; renderCalc(); });
+  $("#clear-btn").addEventListener("click", () => { state.legs = []; $("#add-msg").textContent = ""; renderCalc(); });
   const legsEl = $("#legs");
   legsEl.addEventListener("change", (e) => {
     const t = e.target, k = +t.dataset.k;
     if (t.classList.contains("route-in")) {
       const vars = variantsOf(t.value.trim().toUpperCase());
-      if (vars.length) { setLegRoute(k, vars[0]); }
+      if (!vars.length) {
+        $("#add-msg").textContent = `搵唔到路線「${t.value}」。`;
+        renderCalc();
+        return;
+      }
+      $("#add-msg").textContent = "";
+      let rid = vars[0];
+      if (k > 0) {
+        const withRule = vars.find((v) => rulesBetween(state.legs[k - 1].rid, v).length);
+        if (withRule != null) rid = withRule;
+      }
+      setLegRoute(k, rid);
       renderCalc();
       return;
     }
@@ -386,7 +540,7 @@ function bindCalc() {
     if (b.dataset.act === "remove") {
       state.legs.splice(k, 1);
       if (k > 0 && k < state.legs.length) autoTransfer(k);
-    } else if (b.dataset.act === "suggest") autoTransfer(k);
+    } else if (b.dataset.act === "suggest") autoTransfer(k, true);
     renderCalc();
   });
 }
@@ -410,7 +564,8 @@ function renderQueryVariants() {
 }
 
 function renderQuery() {
-  const rid = +$("#q-var").value;
+  const rawRid = $("#q-var").value;
+  const rid = rawRid === "" ? NaN : +rawRid;
   const dir = $("input[name=q-dir]:checked").value;
   const filt = $("#q-filter").value.trim().toUpperCase();
   const out = $("#q-results");
@@ -426,15 +581,29 @@ function renderQuery() {
     if (!incoming) buildIncoming();
     rows = (incoming.get(rid) || []).map(([a, x]) => ({ other: a, rule: unpack(x) }));
   }
-  // 合併重複（同一路線號 + 方向 + 優惠 + 轉乘站）
+  // 去重前先排正班優先，避免留低特別班
+  rows.sort((x, y) => R[x.other].st - R[y.other].st);
   const seen = new Map();
   for (const x of rows) {
     const o = R[x.other];
-    const key = [o.co, o.route, o.d, x.rule.t, x.rule.amt, cleanAt(x.rule.at)].join("|");
+    const key = [o.co, o.route, o.d, x.rule.t, x.rule.amt, cleanAt(x.rule.at), x.rule.rm].join("|");
     if (!seen.has(key)) seen.set(key, x);
   }
   rows = [...seen.values()];
-  if (filt) rows = rows.filter((x) => R[x.other].route.includes(filt) || R[x.other].d.includes(filt) || cleanAt(x.rule.at).includes(filt));
+  if (filt) {
+    rows = rows.filter((x) => {
+      const o = R[x.other];
+      return o.route.toUpperCase().includes(filt) ||
+        o.o.toUpperCase().includes(filt) ||
+        o.d.toUpperCase().includes(filt) ||
+        (o.oe || "").toUpperCase().includes(filt) ||
+        (o.de || "").toUpperCase().includes(filt) ||
+        coLabel(o).toUpperCase().includes(filt) ||
+        cleanAt(x.rule.at).toUpperCase().includes(filt) ||
+        x.rule.sch.toUpperCase().includes(filt) ||
+        x.rule.rm.toUpperCase().includes(filt);
+    });
+  }
   const coOrder = { "co-kmb": 0, "co-lwb": 1, "co-joint": 2, "co-ctb": 3, "co-nlb": 4, "co-lrtfeeder": 5, "co-gmb": 6 };
   rows.sort((x, y) => (coOrder[coClass(R[x.other])] ?? 9) - (coOrder[coClass(R[y.other])] ?? 9) ||
     cmpRoute(R[x.other].route, R[y.other].route) || R[x.other].st - R[y.other].st);
@@ -449,10 +618,11 @@ function renderQuery() {
     <thead><tr><th>${dir === "out" ? "次程" : "首程"}</th><th>方向</th><th>優惠</th><th>轉乘站</th><th class="num">時限</th><th>計劃</th></tr></thead>
     <tbody>${rows.slice(0, 600).map((x) => {
       const o = R[x.other];
+      const lt = x.rule.lim === 0 && x.rule.sch === "城門隧道轉車站轉乘計劃" ? "不限" : (x.rule.lim ? x.rule.lim + "′" : "—");
       return `<tr data-a="${dir === "out" ? rid : x.other}" data-b="${dir === "out" ? x.other : rid}" tabindex="0">
         <td>${chip(o)}</td><td>往 ${esc(o.d)}${o.st !== 1 ? "<small>（特別班）</small>" : ""}</td>
         <td><span class="pill ${x.rule.t === T.GMB ? "pill-none" : "pill-good"}">${esc(ruleText(x.rule))}</span></td>
-        <td>${esc(cleanAt(x.rule.at) || "—")}</td><td class="num">${x.rule.lim ? x.rule.lim + "′" : "—"}</td>
+        <td>${esc(cleanAt(x.rule.at) || "—")}</td><td class="num">${esc(lt)}</td>
         <td class="sch">${esc(x.rule.sch)}${x.rule.rm ? `<small>${esc(x.rule.rm)}</small>` : ""}</td></tr>`;
     }).join("")}</tbody></table></div>
   ${rows.length > 600 ? `<p class="q-more">只顯示頭 600 個，可以用篩選收窄。</p>` : ""}`;

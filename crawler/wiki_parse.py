@@ -13,12 +13,15 @@ def clean(s):
     s = re.sub(r"<ref[^>]*>[\s\S]*?</ref>", "", s)
     s = re.sub(r"<ref[^>]*/>", "", s)
     s = re.sub(r"\[https?:[^\]\s]+(?:\s([^\]]*))?\]", lambda m: m.group(1) or "", s)
+    s = re.sub(r"\{\{\s*KMBDiscountFare\s*\}\}", "$4.2", s, flags=re.I)
     while True:
         prev = s
-        s = re.sub(r"\{\{(" + ROUTE_TPL + r")\|([^{}|]*)(?:\|[^{}]*)?\}\}", r"[\1:\2]", s)
-        s = re.sub(r"\{\{bs\|([^{}|]*)\|([^{}|]*)(?:\|[^{}]*)?\}\}", r"\1(\2)", s)
-        s = re.sub(r"\{\{FC\|[^{}|]*\|([^{}]*)\}\}", r"\1", s)
+        s = re.sub(r"\{\{(" + ROUTE_TPL + r")\|([^{}|]*)(?:\|[^{}]*)?\}\}",
+                   lambda m: f"[{m.group(1).upper()}:{m.group(2)}]", s, flags=re.I)
+        s = re.sub(r"\{\{bs\|([^{}|]*)\|([^{}|]*)(?:\|[^{}]*)?\}\}", r"\1(\2)", s, flags=re.I)
+        s = re.sub(r"\{\{FC\|[^{}|]*\|([^{}]*)\}\}", r"\1", s, flags=re.I)
         s = re.sub(r"\{\{[a-zA-Z]+\|([^{}|]*)(?:\|[^{}]*)?\}\}", r"\1", s)
+        s = re.sub(r"\{\{[a-zA-Z0-9_ -]+\}\}", "", s)
         s = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", s)
         if s == prev:
             break
@@ -26,6 +29,38 @@ def clean(s):
     s = re.sub(r"</?[a-z]+[^>]*>", "", s)
     s = s.replace("'''", "").replace("''", "")
     return re.sub(r"\s+", " ", s).strip()
+
+
+def split_cell_attrs(body):
+    """分割儲存格屬性同內容，避開 [[...]] / {{...}} 入面嘅 | 。"""
+    depth_b = depth_c = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i:i + 2]
+        if ch == "[[":
+            depth_b += 1
+            i += 2
+            continue
+        if ch == "]]" and depth_b > 0:
+            depth_b -= 1
+            i += 2
+            continue
+        if ch == "{{":
+            depth_c += 1
+            i += 2
+            continue
+        if ch == "}}" and depth_c > 0:
+            depth_c -= 1
+            i += 2
+            continue
+        if body[i] == "|" and depth_b == 0 and depth_c == 0:
+            attrs = body[:i].strip()
+            if re.search(r"\b(?:rowspan|colspan|style|width|align|class|bgcolor)\s*=", attrs, flags=re.I):
+                return attrs, body[i + 1:]
+            return "", body
+        i += 1
+    return "", body
 
 
 def parse(wt):
@@ -83,27 +118,25 @@ def parse(wt):
                 cur = []
                 grid.append(cur)
                 col = 0
-            body, span = line[1:], 1
-            m = re.match(r'^[^|]*?rowspan\s*=\s*"?(\d+)"?[^|]*\|(.*)$', body)
-            if m:
-                span, body = int(m.group(1)), m.group(2)
-            else:
-                m2 = re.match(r"^\s*(?:style|width|colspan|align)\s*=[^|]*\|(.*)$", body)
-                if m2:
-                    body = m2.group(1)
-            guard = 0
-            while guard < 20 and col < len(pending) and pending[col] and pending[col]["left"] > 0 \
-                    and pending[col]["row"] < row_no:
-                put(col, pending[col]["val"])
-                pending[col]["left"] -= 1
-                col += 1
-                guard += 1
+            attrs, body = split_cell_attrs(line[1:])
+            mr = re.search(r'\browspan\s*=\s*"?(\d+)"?', attrs, flags=re.I)
+            mc = re.search(r'\bcolspan\s*=\s*"?(\d+)"?', attrs, flags=re.I)
+            rspan = max(1, int(mr.group(1))) if mr else 1
+            cspan = max(1, int(mc.group(1))) if mc else 1
             v = clean(body)
-            put(col, v)
-            while len(pending) <= col:
-                pending.append(None)
-            pending[col] = {"val": v, "left": span - 1, "row": row_no} if span > 1 else None
-            col += 1
+            for _ in range(cspan):
+                guard = 0
+                while guard < 20 and col < len(pending) and pending[col] and pending[col]["left"] > 0 \
+                        and pending[col]["row"] < row_no:
+                    put(col, pending[col]["val"])
+                    pending[col]["left"] -= 1
+                    col += 1
+                    guard += 1
+                put(col, v)
+                while len(pending) <= col:
+                    pending.append(None)
+                pending[col] = {"val": v, "left": rspan - 1, "row": row_no} if rspan > 1 else None
+                col += 1
             continue
         if cur is not None and col > 0 and line:
             cur[col - 1] = ((cur[col - 1] or "") + " " + clean(line)).strip()

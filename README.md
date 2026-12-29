@@ -51,11 +51,12 @@ python -m http.server 8000
 
 | 數據 | 來源 | 備註 |
 |---|---|---|
-| 路線、車站、分段車費 | [HK Bus Crawling@2021](https://github.com/hkbus/hk-bus-crawling)（DATA.GOV.HK） | |
-| 九巴/龍運轉乘（含轉城巴） | 九巴網站 `BBI_routeF1/B1` | 失敗時用 [LOOHP/HK-KMB-Calculator](https://github.com/LOOHP/HK-KMB-Calculator) data branch |
-| 城巴轉乘（90 幾個計劃） | 城巴車費優惠 API | 逐個計劃攞，每個之間等 4 秒；失敗保留上次版本 |
+| 路線、車站、分段車費 | [HK Bus Crawling@2021](https://github.com/hkbus/hk-bus-crawling)（DATA.GOV.HK） | 缺漏時由同線循環/均一價、港鐵車費表、運輸署 `ROUTE_BUS.xml` 及九巴／城巴官網單線資料補齊 |
+| 九巴/龍運轉乘（含轉城巴） | 九巴網站 `BBI_routeF1/B1` | 保留 `spec_remark_chi` 條件備註；失敗時用 [LOOHP/HK-KMB-Calculator](https://github.com/LOOHP/HK-KMB-Calculator) data branch |
+| 城巴轉乘（90 幾個計劃） | 城巴車費優惠 API | 已包含香港仔隧道、薄扶林道及三隧轉乘計劃；逐個計劃攞，每個之間等 4 秒；失敗保留上次版本 |
+| 城門隧道、嶼巴（NLB）、港鐵巴士 | 新大嶼山巴士官網、港鐵巴士簡介、九巴轉乘安排 | 寫入 `manual_rules.json`（港鐵/輕鐵/NR334 轉乘於查詢頁顯示說明） |
 | 九巴⇄小巴 | LOOHP 整理 | 只有配對，冇金額 |
-| 車站通用規則、進智小巴、電車 | [香港巴士大典](https://hkbus.fandom.com/wiki/%E5%85%AB%E9%81%94%E9%80%9A%E8%BD%89%E4%B9%98%E5%84%AA%E6%83%A0%E5%88%97%E8%A1%A8)（CC-BY-SA） | 寫入 `manual_rules.json` |
+| 九巴⇄進智小巴、電車說明 | [香港巴士大典](https://hkbus.fandom.com/wiki/%E5%85%AB%E9%81%94%E9%80%9A%E8%BD%89%E4%B9%98%E5%84%AA%E6%83%A0%E5%88%97%E8%A1%A8)（CC-BY-SA） | 寫入 `manual_rules.json` |
 | 香港巴士大典全表 | 同上 | 只作「參考」顯示，因為頁面註明部分資料未更新 |
 
 ### 城巴 API 被拒點算？
@@ -77,6 +78,6 @@ https://hkbus.fandom.com/api.php?action=parse&prop=wikitext&formatversion=2&form
 - 轉乘站：九巴/龍運獨營之間任何可接駁站都得；涉及城巴或聯營線，要喺建議轉乘站（或同收費車站）轉
 - 連續轉乘：按每個組合「可連續轉乘次數」檢查
 - 時限只顯示，唔檢查
-- 未收錄：新大嶼山巴士轉乘、九巴⇄小巴金額
+- 未收錄：九巴⇄小巴金額、港鐵/電車票價計算
 
 本網站非任何巴士公司官方網站，車費及優惠以營辦商公佈為準。

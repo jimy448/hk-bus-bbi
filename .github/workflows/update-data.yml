@@ -41,6 +41,7 @@ jobs:
           path: |
             raw/ctb
             raw/wiki
+            raw/extra_fares.json
           key: raw-${{ github.run_id }}
           restore-keys: raw-
 
@@ -60,6 +61,7 @@ jobs:
           path: |
             raw/ctb
             raw/wiki
+            raw/extra_fares.json
           key: raw-${{ github.run_id }}
 
       - uses: actions/upload-pages-artifact@v3
